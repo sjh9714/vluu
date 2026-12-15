@@ -26,9 +26,9 @@ export function GalleryShell({ photos }: GalleryShellProps) {
   const [regionFilter, setRegionFilter] = useState<RegionFilter>("all");
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [activePhotoId, setActivePhotoId] = useState<string | null>(null);
+  const [originRect, setOriginRect] = useState<DOMRect | null>(null);
   const [hydrated, setHydrated] = useState(false);
 
-  // Initialize responsive default view, theme, and URL query state
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const urlView = params.get("view");
@@ -38,7 +38,6 @@ export function GalleryShell({ photos }: GalleryShellProps) {
     if (urlView === "grid" || urlView === "canvas") {
       setViewMode(urlView);
     } else {
-      // Desktop -> C (Spatial Canvas), Mobile -> D (Photostream Grid)
       setViewMode(window.innerWidth >= 900 ? "canvas" : "grid");
     }
 
@@ -58,8 +57,8 @@ export function GalleryShell({ photos }: GalleryShellProps) {
     setHydrated(true);
   }, [photos]);
 
-  // Sync URL query cleanly when opening/closing a photo
-  const openPhoto = useCallback((photo: PhotoItem) => {
+  const openPhoto = useCallback((photo: PhotoItem, rect: DOMRect | null) => {
+    setOriginRect(rect);
     setActivePhotoId(photo.id);
     const url = new URL(window.location.href);
     url.searchParams.set("p", photo.id);
@@ -68,6 +67,7 @@ export function GalleryShell({ photos }: GalleryShellProps) {
 
   const closePhoto = useCallback(() => {
     setActivePhotoId(null);
+    setOriginRect(null);
     const url = new URL(window.location.href);
     url.searchParams.delete("p");
     window.history.replaceState(null, "", url.toString());
@@ -91,7 +91,6 @@ export function GalleryShell({ photos }: GalleryShellProps) {
     });
   }, []);
 
-  // Global keyboard shortcut: 'v' toggles Canvas <-> Grid when lightbox is closed
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (activePhotoId) return;
@@ -104,7 +103,6 @@ export function GalleryShell({ photos }: GalleryShellProps) {
     return () => window.removeEventListener("keydown", onKey);
   }, [activePhotoId]);
 
-  // Ordered photo list for Lightbox navigation matches active view's sort & filter
   const lightboxSequence = useMemo(() => {
     const base = viewMode === "grid" ? filterPhotos(photos, regionFilter) : photos;
     return sortPhotos(base, sortMode, timeDir);
@@ -153,6 +151,7 @@ export function GalleryShell({ photos }: GalleryShellProps) {
       <Lightbox
         photos={lightboxSequence}
         currentId={activePhotoId}
+        originRect={originRect}
         onClose={closePhoto}
         onNavigate={navigatePhoto}
       />

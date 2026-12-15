@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { PhotoItem } from "@/types/photo";
 import {
   filterPhotos,
@@ -16,7 +16,16 @@ interface PhotostreamGridProps {
   timeDir: TimeDirection;
   regionFilter: RegionFilter;
   onFilterChange: (filter: RegionFilter) => void;
-  onSelectPhoto: (photo: PhotoItem) => void;
+  onSelectPhoto: (photo: PhotoItem, originRect: DOMRect | null) => void;
+}
+
+const prefetchedGridFull = new Set<string>();
+function prefetchFull(url: string) {
+  if (prefetchedGridFull.has(url)) return;
+  prefetchedGridFull.add(url);
+  const img = new Image();
+  img.decoding = "async";
+  img.src = url;
 }
 
 function useColumnCount(): number {
@@ -36,12 +45,6 @@ function useColumnCount(): number {
   return cols;
 }
 
-/**
- * True row-first balanced masonry distribution:
- * Unlike CSS `columns-*` (which fills col 1 top-to-bottom before col 2),
- * this preserves strict left-to-right reading order across the top row
- * so Color Spectrum and Chronological sorting flow naturally top-to-bottom!
- */
 function distributeRowMajorMasonry(items: PhotoItem[], colCount: number): PhotoItem[][] {
   const columns: PhotoItem[][] = Array.from({ length: colCount }, () => []);
   const heights = new Array<number>(colCount).fill(0);
@@ -63,12 +66,18 @@ function GridPhotoTile({
   onSelect,
 }: {
   photo: PhotoItem;
-  onSelect: (p: PhotoItem) => void;
+  onSelect: (p: PhotoItem, rect: DOMRect | null) => void;
 }) {
+  const tileRef = useRef<HTMLButtonElement | null>(null);
+
   return (
     <button
+      ref={tileRef}
       type="button"
-      onClick={() => onSelect(photo)}
+      data-photo-img={photo.id}
+      onMouseEnter={() => prefetchFull(photo.full)}
+      onPointerDown={() => prefetchFull(photo.full)}
+      onClick={() => onSelect(photo, tileRef.current?.getBoundingClientRect() ?? null)}
       className="group relative block w-full overflow-hidden cursor-pointer focus:outline-none focus-visible:ring-2"
       style={{
         backgroundColor: photo.color.hex,
@@ -112,7 +121,7 @@ function MasonryWall({
 }: {
   items: PhotoItem[];
   cols: number;
-  onSelect: (p: PhotoItem) => void;
+  onSelect: (p: PhotoItem, rect: DOMRect | null) => void;
 }) {
   const buckets = useMemo(() => distributeRowMajorMasonry(items, cols), [items, cols]);
   return (
@@ -185,7 +194,6 @@ export function PhotostreamGrid({
       className="min-h-[calc(100vh-3.5rem)] pb-16"
       style={{ backgroundColor: "var(--grid-bg)" }}
     >
-      {/* Sub-filter Strip */}
       <div className="px-3 sm:px-6 pt-3 pb-2.5 flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-1.5 overflow-x-auto py-0.5">
           {filterChips.map((chip) => {
@@ -223,7 +231,6 @@ export function PhotostreamGrid({
         </div>
       </div>
 
-      {/* Sectioned Grid for Place mode (when All is selected) */}
       {placeSections ? (
         <div className="px-2 sm:px-3 space-y-10 mt-2">
           {placeSections.map((sec) => (
@@ -252,7 +259,6 @@ export function PhotostreamGrid({
           ))}
         </div>
       ) : (
-        /* Continuous Edge-to-Edge Portrait Wall for Color / Time / Filtered views */
         <div className="px-2 sm:px-3 mt-1">
           <MasonryWall items={visible} cols={cols} onSelect={onSelectPhoto} />
         </div>

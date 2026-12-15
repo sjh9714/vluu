@@ -15,17 +15,26 @@ interface SpatialCanvasProps {
   photos: readonly PhotoItem[];
   sortMode: SortMode;
   timeDir: TimeDirection;
-  onSelectPhoto: (photo: PhotoItem) => void;
+  onSelectPhoto: (photo: PhotoItem, originRect: DOMRect | null) => void;
 }
 
 interface Camera {
-  x: number; // world translation X in screen px
-  y: number; // world translation Y in screen px
+  x: number;
+  y: number;
   scale: number;
 }
 
-const MIN_SCALE = 0.16;
+const MIN_SCALE = 0.14;
 const MAX_SCALE = 1.95;
+
+const prefetchedFull = new Set<string>();
+function prefetchFullImage(url: string) {
+  if (prefetchedFull.has(url)) return;
+  prefetchedFull.add(url);
+  const img = new Image();
+  img.decoding = "async";
+  img.src = url;
+}
 
 function clamp(v: number, min: number, max: number) {
   return Math.max(min, Math.min(max, v));
@@ -38,12 +47,13 @@ function CanvasPrintCard({
 }: {
   card: CanvasCardPlacement;
   isInteracting: boolean;
-  onSelect: (p: PhotoItem) => void;
+  onSelect: (p: PhotoItem, rect: DOMRect | null) => void;
 }) {
   const [hovered, setHovered] = useState(false);
   const [playLive, setPlayLive] = useState(false);
   const dwellRef = useRef<number | null>(null);
-  const { photo, x, y, w, h, rotate } = card;
+  const imgBoxRef = useRef<HTMLDivElement | null>(null);
+  const { photo, x, y, w, h, rotate, zOrder } = card;
 
   useEffect(() => {
     return () => {
@@ -53,6 +63,7 @@ function CanvasPrintCard({
 
   const handleEnter = () => {
     setHovered(true);
+    prefetchFullImage(photo.full);
     if (photo.live && !isInteracting) {
       dwellRef.current = window.setTimeout(() => setPlayLive(true), 420);
     }
@@ -67,25 +78,28 @@ function CanvasPrintCard({
     }
   };
 
-  const imgH = h - 34;
+  const imgH = h - 36;
 
   return (
     <button
       type="button"
       data-photo-card={photo.id}
-      onClick={() => onSelect(photo)}
+      onPointerDown={() => prefetchFullImage(photo.full)}
+      onClick={() => onSelect(photo, imgBoxRef.current?.getBoundingClientRect() ?? null)}
       onMouseEnter={handleEnter}
       onMouseLeave={handleLeave}
-      className="canvas-card absolute top-0 left-0 p-[7px] pb-[27px] text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+      className="canvas-card absolute top-0 left-0 p-[8px] pb-[28px] text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
       style={{
         width: w,
         height: h,
         transform: `translate3d(${x}px, ${y}px, 0) rotate(${hovered ? 0 : rotate}deg) scale(${hovered ? 1.035 : 1})`,
-        zIndex: hovered ? 20 : 1,
+        zIndex: hovered ? 30 : zOrder,
       }}
       aria-label={`${photo.place} (${photo.dateLabel})`}
     >
       <div
+        ref={imgBoxRef}
+        data-photo-img={photo.id}
         className="relative w-full overflow-hidden"
         style={{
           height: imgH,
@@ -124,10 +138,10 @@ function CanvasPrintCard({
       </div>
 
       <div
-        className="absolute bottom-[7px] left-[9px] right-[9px] flex items-center justify-between font-mono-meta text-[9.5px] leading-none"
+        className="absolute bottom-[8px] left-[10px] right-[10px] flex items-center justify-between font-mono-meta text-[9.5px] leading-none"
         style={{ color: "var(--ink-muted)" }}
       >
-        <span className="truncate max-w-[146px]">{photo.place.split(",")[0]}</span>
+        <span className="truncate max-w-[155px]">{photo.place.split(",")[0]}</span>
         <span style={{ color: "var(--ink-subtle)" }}>{photo.plate}</span>
       </div>
     </button>
@@ -148,14 +162,12 @@ export function SpatialCanvas({
     [photos, sortMode, timeDir]
   );
 
-  // Camera state kept in ref for 60fps transforms + throttled React state for minimap & zoom readout
-  const camRef = useRef<Camera>({ x: 96, y: 120, scale: 0.72 });
-  const [camHud, setCamHud] = useState<Camera>({ x: 96, y: 120, scale: 0.72 });
+  const camRef = useRef<Camera>({ x: 72, y: 120, scale: 0.82 });
+  const [camHud, setCamHud] = useState<Camera>({ x: 72, y: 120, scale: 0.82 });
   const [vpSize, setVpSize] = useState({ w: 1440, h: 900 });
   const [isDragging, setIsDragging] = useState(false);
   const [activeJump, setActiveJump] = useState<string>("all");
 
-  // Pointer & momentum refs
   const dragRef = useRef<{
     active: boolean;
     pointerId: number;
@@ -232,7 +244,6 @@ export function SpatialCanvas({
     [applyCamera, cancelAnim]
   );
 
-  // Measure viewport
   useEffect(() => {
     const update = () => {
       const el = containerRef.current;
@@ -245,45 +256,45 @@ export function SpatialCanvas({
     return () => window.removeEventListener("resize", update);
   }, []);
 
-  // Compute comfortable initial camera whenever sortMode or timeDir changes
-  const computeInitialCamera = useCallback(
-    (w: number): Camera => {
-      // Focus on top-left of the primary cluster at a crisp, readable scale (~0.76)
-      // so the first screen immediately feels rich and editorial, not tiny dots.
-      const scale = clamp(w >= 1280 ? 0.76 : 0.62, MIN_SCALE, 1);
-      const startX = 64 - layout.bounds.minX * scale - 140 * scale;
-      const startY = 128 - layout.bounds.minY * scale - 90 * scale;
-      return { x: startX, y: startY, scale };
+  // Frame the 2-row panoramic ribbon comfortably within viewport height so user immediately scrolls right
+  const computeRibbonCamera = useCallback(
+    (h: number, worldStartX = 0): Camera => {
+      const ribbonHeight = 910; // label + 2 organic rows
+      const scale = clamp((h - 150) / ribbonHeight, 0.54, 0.92);
+      const centerWorldY = 365;
+      const y = Math.round(h / 2 - centerWorldY * scale + 12);
+      const x = Math.round(68 - worldStartX * scale);
+      return { x, y, scale };
     },
-    [layout.bounds.minX, layout.bounds.minY]
+    []
   );
 
   const hasMountedRef = useRef(false);
   useEffect(() => {
     const el = containerRef.current;
-    const w = el?.clientWidth || window.innerWidth;
-    const target = computeInitialCamera(w);
-    setActiveJump("all");
+    const h = el?.clientHeight || window.innerHeight;
+    const target = computeRibbonCamera(h, 0);
+    setActiveJump(layout.jumpTargets[0]?.id ?? "all");
     if (!hasMountedRef.current) {
       hasMountedRef.current = true;
       applyCamera(target, true);
     } else {
       animateCameraTo(target, 560);
     }
-  }, [sortMode, timeDir, computeInitialCamera, applyCamera, animateCameraTo]);
+  }, [sortMode, timeDir, computeRibbonCamera, layout.jumpTargets, applyCamera, animateCameraTo]);
 
-  // Fit entire layout into viewport
+  // Fit entire panoramic ribbon into viewport
   const fitAll = useCallback(() => {
     const el = containerRef.current;
     const w = el?.clientWidth || vpSize.w;
     const h = el?.clientHeight || vpSize.h;
     const b = layout.bounds;
-    const padX = 72;
+    const padX = 56;
     const padY = 110;
     const scale = clamp(
       Math.min((w - padX * 2) / b.width, (h - padY * 2) / b.height),
       MIN_SCALE,
-      0.95
+      0.92
     );
     const cx = b.minX + b.width / 2;
     const cy = b.minY + b.height / 2;
@@ -291,21 +302,18 @@ export function SpatialCanvas({
     animateCameraTo({ x: w / 2 - cx * scale, y: h / 2 - cy * scale, scale }, 580);
   }, [layout.bounds, vpSize.w, vpSize.h, animateCameraTo]);
 
-  // Jump to a cluster/zone target
+  // Glide smoothly horizontally to the start of a cluster/zone at comfortable 2-row reading scale
   const flyToTarget = useCallback(
     (target: JumpTarget) => {
       const el = containerRef.current;
-      const w = el?.clientWidth || vpSize.w;
-      const scale = clamp(Math.min((w - 140) / target.w, 0.84), 0.38, 0.92);
-      const tx = w / 2 - (target.x + target.w / 2) * scale;
-      const ty = 136 - target.y * scale;
+      const h = el?.clientHeight || vpSize.h;
+      const cam = computeRibbonCamera(h, target.x);
       setActiveJump(target.id);
-      animateCameraTo({ x: tx, y: ty, scale }, 600);
+      animateCameraTo(cam, 640);
     },
-    [vpSize.w, animateCameraTo]
+    [vpSize.h, computeRibbonCamera, animateCameraTo]
   );
 
-  // Zoom around viewport center
   const zoomBy = useCallback(
     (factor: number) => {
       const el = containerRef.current;
@@ -328,7 +336,7 @@ export function SpatialCanvas({
     [vpSize.w, vpSize.h, animateCameraTo]
   );
 
-  // Wheel pan + pinch/ctrl zoom (Mac trackpad native feel!)
+  // Horizontal-first wheel scrolling + trackpad 2D pan + pinch/⌘ zoom!
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -338,7 +346,6 @@ export function SpatialCanvas({
       cancelAnim();
       const cur = camRef.current;
 
-      // Trackpad pinch sets ctrlKey=true, or mouse wheel with alt/meta
       if (e.ctrlKey || e.metaKey) {
         const rect = el.getBoundingClientRect();
         const mx = e.clientX - rect.left;
@@ -351,8 +358,19 @@ export function SpatialCanvas({
           y: my - (my - cur.y) * ratio,
           scale: nextScale,
         });
+        return;
+      }
+
+      // If user scrolls vertically (standard mouse wheel or vertical two-finger swipe),
+      // map cleanly to smooth horizontal travel along the 2-row panoramic table!
+      const isMostlyVertical = Math.abs(e.deltaY) > Math.abs(e.deltaX) * 1.4 && Math.abs(e.deltaX) < 12;
+      if (isMostlyVertical && cur.scale <= 1.05) {
+        applyCamera({
+          x: cur.x - e.deltaY * 1.15,
+          y: cur.y,
+          scale: cur.scale,
+        });
       } else {
-        // Two-finger trackpad pan or wheel pan
         applyCamera({
           x: cur.x - e.deltaX,
           y: cur.y - e.deltaY,
@@ -365,9 +383,7 @@ export function SpatialCanvas({
     return () => el.removeEventListener("wheel", onWheel);
   }, [applyCamera, cancelAnim]);
 
-  // Pointer drag pan + inertial glide
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Ignore clicks on floating controls
     if ((e.target as HTMLElement).closest("[data-canvas-ui]")) return;
     if (e.button !== 0) return;
 
@@ -420,10 +436,8 @@ export function SpatialCanvas({
 
     const wasDrag = d.moved > 6;
     if (wasDrag) {
-      // Suppress the synthetic click right after dragging
       window.setTimeout(() => setIsDragging(false), 40);
 
-      // Gentle inertial glide
       let vx = d.vx;
       let vy = d.vy;
       if (Math.hypot(vx, vy) > 1.2) {
@@ -449,42 +463,38 @@ export function SpatialCanvas({
   };
 
   const handleCardSelect = useCallback(
-    (photo: PhotoItem) => {
+    (photo: PhotoItem, rect: DOMRect | null) => {
       if (dragRef.current.moved > 6) return;
-      onSelectPhoto(photo);
+      onSelectPhoto(photo, rect);
     },
     [onSelectPhoto]
   );
 
-  // Minimap click-to-pan
-  const MINI_W = 164;
-  const MINI_H = 104;
+  // Panoramic wide minimap matching the 2-row horizontal ribbon
+  const MINI_W = 224;
+  const MINI_H = 56;
   const miniScale = useMemo(() => {
     const b = layout.bounds;
-    return Math.min((MINI_W - 16) / b.width, (MINI_H - 16) / b.height);
+    return Math.min((MINI_W - 14) / b.width, (MINI_H - 12) / b.height);
   }, [layout.bounds]);
 
   const handleMinimapClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
     const b = layout.bounds;
     const offsetX = (MINI_W - b.width * miniScale) / 2;
-    const offsetY = (MINI_H - b.height * miniScale) / 2;
     const worldX = b.minX + (mx - offsetX) / miniScale;
-    const worldY = b.minY + (my - offsetY) / miniScale;
     const cur = camRef.current;
     animateCameraTo(
       {
         x: vpSize.w / 2 - worldX * cur.scale,
-        y: vpSize.h / 2 - worldY * cur.scale,
+        y: cur.y,
         scale: cur.scale,
       },
-      360
+      380
     );
   };
 
-  // Minimap viewport rectangle
   const miniViewport = useMemo(() => {
     const b = layout.bounds;
     const offsetX = (MINI_W - b.width * miniScale) / 2;
@@ -496,9 +506,9 @@ export function SpatialCanvas({
 
     return {
       left: offsetX + (worldLeft - b.minX) * miniScale,
-      top: offsetY + (worldTop - b.minY) * miniScale,
+      top: clamp(offsetY + (worldTop - b.minY) * miniScale, 4, MINI_H - 14),
       width: Math.max(12, worldW * miniScale),
-      height: Math.max(10, worldH * miniScale),
+      height: clamp(worldH * miniScale, 12, MINI_H - 8),
     };
   }, [layout.bounds, miniScale, camHud, vpSize]);
 
@@ -513,7 +523,7 @@ export function SpatialCanvas({
         isDragging ? "cursor-grabbing no-layout-transition" : "cursor-grab"
       }`}
     >
-      {/* Transformed Infinite Exhibition Plane */}
+      {/* Transformed Infinite Exhibition Table */}
       <div
         ref={worldRef}
         className="absolute top-0 left-0 origin-top-left will-change-transform"
@@ -521,7 +531,6 @@ export function SpatialCanvas({
           transform: `translate3d(${camRef.current.x}px, ${camRef.current.y}px, 0) scale(${camRef.current.scale})`,
         }}
       >
-        {/* Spatial Cluster / Axis Labels */}
         {layout.labels.map((lbl) => (
           <div
             key={lbl.id}
@@ -543,7 +552,6 @@ export function SpatialCanvas({
           </div>
         ))}
 
-        {/* Physical Print Cards */}
         {layout.cards.map((card) => (
           <CanvasPrintCard
             key={card.photo.id}
@@ -563,18 +571,6 @@ export function SpatialCanvas({
           color: "var(--dock-ink)",
         }}
       >
-        <button
-          type="button"
-          onClick={fitAll}
-          className="rounded-full px-3 py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer"
-          style={{
-            backgroundColor: activeJump === "all" ? "var(--dock-ink)" : "transparent",
-            color: activeJump === "all" ? "var(--dock-bg)" : "var(--dock-muted)",
-          }}
-        >
-          Fit All
-        </button>
-
         {layout.jumpTargets.slice(0, 5).map((t) => {
           const active = activeJump === t.id;
           return (
@@ -593,6 +589,18 @@ export function SpatialCanvas({
           );
         })}
 
+        <button
+          type="button"
+          onClick={fitAll}
+          className="rounded-full px-3 py-1.5 text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer"
+          style={{
+            backgroundColor: activeJump === "all" ? "var(--dock-ink)" : "transparent",
+            color: activeJump === "all" ? "var(--dock-bg)" : "var(--dock-muted)",
+          }}
+        >
+          Fit All
+        </button>
+
         <div className="w-px h-4 mx-1 opacity-20" style={{ backgroundColor: "var(--dock-ink)" }} />
 
         <button
@@ -606,18 +614,11 @@ export function SpatialCanvas({
         <button
           type="button"
           onClick={() => {
-            const cur = camRef.current;
-            const w = vpSize.w;
-            const h = vpSize.h;
-            const ratio = 1 / cur.scale;
-            animateCameraTo({
-              x: w / 2 - (w / 2 - cur.x) * ratio,
-              y: h / 2 - (h / 2 - cur.y) * ratio,
-              scale: 1,
-            });
+            const cam = computeRibbonCamera(vpSize.h, 0);
+            animateCameraTo({ ...cam, x: camRef.current.x }, 320);
           }}
           className="font-mono-meta text-[11px] px-1.5 min-w-[44px] text-center opacity-90 hover:opacity-100 cursor-pointer"
-          title="Reset zoom to 100%"
+          title="Reset to 2-row reading scale"
         >
           {Math.round(camHud.scale * 100)}%
         </button>
@@ -650,14 +651,14 @@ export function SpatialCanvas({
           color: "var(--ink-muted)",
         }}
       >
-        DRAG TO PAN · PINCH OR ⌘+SCROLL TO ZOOM
+        SCROLL OR DRAG HORIZONTALLY · ⌘+SCROLL TO ZOOM
       </div>
 
-      {/* Interactive Minimap (bottom-right desktop) */}
+      {/* Panoramic Horizontal Minimap (bottom-right desktop) */}
       <div
         data-canvas-ui
         onClick={handleMinimapClick}
-        title="Click to jump on the light table"
+        title="Click to jump along the table"
         className="hidden md:block fixed bottom-5 right-5 z-30 rounded-xl border backdrop-blur-md shadow-lg overflow-hidden cursor-crosshair"
         style={{
           width: MINI_W,
@@ -677,10 +678,10 @@ export function SpatialCanvas({
               style={{
                 left: ox + (c.x - b.minX) * miniScale,
                 top: oy + (c.y - b.minY) * miniScale,
-                width: Math.max(2.5, c.w * miniScale),
+                width: Math.max(2, c.w * miniScale),
                 height: Math.max(3, c.h * miniScale),
                 backgroundColor: c.photo.color.hex,
-                opacity: 0.78,
+                opacity: 0.85,
               }}
             />
           );
@@ -693,7 +694,7 @@ export function SpatialCanvas({
             width: miniViewport.width,
             height: miniViewport.height,
             borderColor: "var(--ink)",
-            backgroundColor: "rgba(128,128,128,0.08)",
+            backgroundColor: "rgba(128,128,128,0.1)",
           }}
         />
       </div>

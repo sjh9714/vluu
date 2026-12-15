@@ -12,6 +12,7 @@ export interface CanvasCardPlacement {
   w: number;
   h: number;
   rotate: number;
+  zOrder: number;
 }
 
 export interface CanvasLabel {
@@ -50,30 +51,17 @@ const REGION_META: Record<RegionSlug, { title: string; subtitle: string }> = {
   korea: { title: "KOREA", subtitle: "Songdo · Ganghwa · 2022–2024" },
 };
 
-/** Deterministic subtle tilt (-1.15° .. +1.15°) so prints feel physical without messiness */
-function deterministicTilt(id: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < id.length; i++) {
-    h ^= id.charCodeAt(i);
+/** Fast deterministic hash returning 0..1 from string + salt */
+function hash01(str: string, salt = 0): number {
+  let h = 2166136261 ^ salt;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
     h = Math.imul(h, 16777619);
   }
-  const norm = ((h >>> 0) % 1000) / 1000; // 0..1
-  return +((norm - 0.5) * 2.2).toFixed(2);
+  return ((h >>> 0) % 10000) / 10000;
 }
 
-export function filterPhotos(photos: readonly PhotoItem[], filter: RegionFilter): PhotoItem[] {
-  if (filter === "all") return [...photos];
-  if (filter === "live") return photos.filter((p) => p.live !== null);
-  return photos.filter((p) => p.region === filter);
-}
-
-/**
- * Smooth perceptual spectrum key (no split blue wrap-around):
- * - Daylight vivid colors: Deep Cobalt Blue (245°) -> Sky Blue (200°) -> Cyan/Teal (175°)
- *   -> Green (120°) -> Gold/Warm (45°) -> Vermilion/Red (0°/355°) -> Magenta (310°)
- * - Low-saturation stone/interiors: bridged cleanly between warm neutrals and twilight
- * - Night frames: grouped at the end, sorted bright neon -> deep nocturnal
- */
+/** Smooth perceptual spectrum score: Cobalt Blue -> Sky/Teal -> Warm/Vermilion -> Stone -> Night */
 export function computeSpectrumScore(photo: PhotoItem): number {
   const { hue, saturation, luminance, isNight } = photo.color;
   if (isNight) {
@@ -82,10 +70,13 @@ export function computeSpectrumScore(photo: PhotoItem): number {
   if (saturation < 0.13) {
     return 370 + (1 - luminance) * 100;
   }
-  // Walk backwards around the hue wheel starting from 245° (deep cobalt blue)
-  // 245° -> 0, 210° -> 35, 195° -> 50, 120° -> 125, 40° -> 205, 10° -> 235, 350° -> 255, 290° -> 315
-  const walked = (245 - hue + 360) % 360;
-  return walked;
+  return (245 - hue + 360) % 360;
+}
+
+export function filterPhotos(photos: readonly PhotoItem[], filter: RegionFilter): PhotoItem[] {
+  if (filter === "all") return [...photos];
+  if (filter === "live") return photos.filter((p) => p.live !== null);
+  return photos.filter((p) => p.region === filter);
 }
 
 export function sortPhotos(
@@ -106,7 +97,6 @@ export function sortPhotos(
     list.sort((a, b) => computeSpectrumScore(a) - computeSpectrumScore(b));
     return list;
   }
-  // place
   list.sort((a, b) => {
     const rDiff = REGION_ORDER[a.region] - REGION_ORDER[b.region];
     if (rDiff !== 0) return rDiff;
@@ -115,65 +105,105 @@ export function sortPhotos(
   return list;
 }
 
-function cardSizeForPhoto(photo: PhotoItem, baseWidth = 216): { w: number; h: number } {
-  const aspect = Math.max(0.58, Math.min(1.55, photo.aspect || 0.75));
+/**
+ * Compute organic physical print dimensions (varied sizes like real studio prints:
+ * occasional hero larger prints, medium standard prints, slightly compact snapshots).
+ */
+function organicCardDimensions(photo: PhotoItem, index: number): { w: number; h: number } {
+  const aspect = Math.max(0.64, Math.min(1.52, photo.aspect || 0.75));
+  const r = hash01(photo.id, 17);
+
+  // Roughly 1 in 6 prints is a hero featured print; others vary gently for natural rhythm
+  const isHero = index % 7 === 1 || r > 0.84;
+  const isCompact = !isHero && r < 0.28;
+
+  let baseW: number;
   if (aspect > 1.05) {
-    // Landscape print slightly wider so visual area balances vertical prints
-    const w = Math.round(baseWidth * 1.24);
-    const h = Math.round(w / aspect);
-    return { w, h };
+    // Landscape print
+    baseW = isHero ? 300 : isCompact ? 248 : 272;
+  } else {
+    // Portrait print (93% of collection)
+    baseW = isHero ? 268 : isCompact ? 196 : 226;
   }
-  const w = baseWidth;
-  const h = Math.round(w / aspect);
-  return { w, h };
+
+  const FRAME_X = 16;
+  const FRAME_Y = 36;
+  const imgW = baseW - FRAME_X;
+  const imgH = Math.round(imgW / aspect);
+  return { w: baseW, h: imgH + FRAME_Y };
 }
 
-function packMasonryCluster(
+/**
+ * Organic 2-row horizontal ribbon packer (just like physical photo prints spread across
+ * a wide studio light table, never rigid spreadsheet columns and never colliding).
+ *
+ * Each row tracks its own horizontal cursor (`rowX[r]`) so prints flow naturally left-to-right
+ * with varied widths, staggered vertical jitter, and subtle natural rotation (-2.4° .. +2.4°).
+ */
+function packOrganicHorizontalRibbon(
   items: PhotoItem[],
-  originX: number,
-  originY: number,
-  cols: number,
-  colWidth: number,
-  gapX: number,
-  gapY: number,
-  useTilt: boolean
-): { cards: CanvasCardPlacement[]; width: number; height: number } {
-  const colHeights = new Array<number>(cols).fill(0);
+  startX: number,
+  rows = 2
+): { cards: CanvasCardPlacement[]; width: number; minY: number; maxY: number } {
+  // Base vertical bands for 2 generous rows that fit comfortably inside a 900px desktop viewport
+  const ROW_BAND_HEIGHT = 408;
+  const rowX = Array.from({ length: rows }, (_, r) => startX + (r % 2 === 1 ? 82 : 0));
   const cards: CanvasCardPlacement[] = [];
-  const FRAME_PAD_X = 14;
-  const FRAME_PAD_Y = 34;
 
-  for (const photo of items) {
-    // Pick shortest column
-    let minCol = 0;
-    for (let c = 1; c < cols; c++) {
-      if (colHeights[c] < colHeights[minCol]) minCol = c;
+  let minY = Infinity;
+  let maxY = -Infinity;
+
+  for (let i = 0; i < items.length; i++) {
+    const photo = items[i];
+    const { w, h } = organicCardDimensions(photo, i);
+
+    // Pick whichever row currently extends least to the right (keeps the 2-row ribbon balanced & organic)
+    let chosenRow = 0;
+    for (let r = 1; r < rows; r++) {
+      if (rowX[r] < rowX[chosenRow]) chosenRow = r;
     }
 
-    const aspect = Math.max(0.62, Math.min(1.5, photo.aspect || 0.75));
-    const imgW = colWidth - FRAME_PAD_X;
-    const imgH = Math.round(imgW / aspect);
-    const cardW = colWidth;
-    const cardH = imgH + FRAME_PAD_Y;
+    const rJitterY = hash01(photo.id, 41);
+    const rGapX = hash01(photo.id, 73);
+    const rRot = hash01(photo.id, 97);
 
-    const x = originX + minCol * (colWidth + gapX);
-    const y = originY + colHeights[minCol];
+    // Subtle organic vertical offset inside the row band (kept bounded so row 0 & row 1 never overlap!)
+    const maxVerticalSlack = Math.max(12, ROW_BAND_HEIGHT - h - 38);
+    const jitterY = Math.round(rJitterY * Math.min(72, maxVerticalSlack));
+
+    // Row 0 floats slightly lower/varied, row 1 floats nicely underneath with breathing space
+    const baseBandY = chosenRow * ROW_BAND_HEIGHT;
+    const x = Math.round(rowX[chosenRow]);
+    const y = Math.round(baseBandY + jitterY);
+
+    // Natural physical paper rotation (-2.4° .. +2.4°)
+    const rotate = +((rRot - 0.5) * 4.6).toFixed(2);
+
+    // Generous, slightly varied horizontal breathing gap between prints (36px .. 74px)
+    const gapX = 38 + Math.round(rGapX * 36);
+    rowX[chosenRow] = x + w + gapX;
 
     cards.push({
       photo,
       x,
       y,
-      w: cardW,
-      h: cardH,
-      rotate: useTilt ? deterministicTilt(photo.id) : 0,
+      w,
+      h,
+      rotate,
+      zOrder: (i % 5) + 1,
     });
 
-    colHeights[minCol] += cardH + gapY;
+    if (y < minY) minY = y;
+    if (y + h > maxY) maxY = y + h;
   }
 
-  const width = cols * colWidth + Math.max(0, cols - 1) * gapX;
-  const height = Math.max(200, ...colHeights) - gapY;
-  return { cards, width, height };
+  const endX = Math.max(...rowX, startX + 300);
+  return {
+    cards,
+    width: endX - startX,
+    minY: minY === Infinity ? 0 : minY,
+    maxY: maxY === -Infinity ? 760 : maxY,
+  };
 }
 
 function finalizeBounds(
@@ -202,11 +232,12 @@ function finalizeBounds(
   for (const l of labels) {
     if (l.y - 24 < minY) minY = l.y - 24;
   }
-  const pad = 140;
-  minX -= pad;
-  minY -= pad;
-  maxX += pad;
-  maxY += pad;
+  const padX = 160;
+  const padY = 120;
+  minX -= padX;
+  minY -= padY;
+  maxX += padX;
+  maxY += padY;
 
   return {
     cards,
@@ -221,10 +252,6 @@ export function computeCanvasLayout(
   sortMode: SortMode,
   timeDir: TimeDirection
 ): CanvasLayoutResult {
-  const COL_W = 228;
-  const GAP_X = 30;
-  const GAP_Y = 30;
-
   if (sortMode === "place") {
     const groups: RegionSlug[] = ["kanto", "kansai", "korea"];
     const cards: CanvasCardPlacement[] = [];
@@ -232,7 +259,7 @@ export function computeCanvasLayout(
     const jumpTargets: JumpTarget[] = [];
 
     let cursorX = 0;
-    const islandGap = 210;
+    const clusterGap = 240;
 
     for (const region of groups) {
       const items = photos
@@ -240,115 +267,72 @@ export function computeCanvasLayout(
         .sort((a, b) => b.capturedAt.localeCompare(a.capturedAt));
       if (items.length === 0) continue;
 
-      const cols = items.length >= 60 ? 8 : items.length >= 20 ? 5 : Math.min(2, items.length);
       const meta = REGION_META[region];
       labels.push({
         id: `label-${region}`,
         title: `${meta.title}  ·  ${items.length}`,
         subtitle: meta.subtitle,
         x: cursorX,
-        y: -58,
+        y: -62,
       });
 
-      const packed = packMasonryCluster(items, cursorX, 0, cols, COL_W, GAP_X, GAP_Y, true);
+      const packed = packOrganicHorizontalRibbon(items, cursorX, 2);
       cards.push(...packed.cards);
 
       jumpTargets.push({
         id: region,
         label: meta.title[0] + meta.title.slice(1).toLowerCase(),
         x: cursorX,
-        y: -70,
+        y: -76,
         w: packed.width,
-        h: packed.height + 90,
+        h: packed.maxY - packed.minY + 120,
       });
 
-      cursorX += packed.width + islandGap;
+      cursorX += packed.width + clusterGap;
     }
 
     return finalizeBounds(cards, labels, jumpTargets);
   }
 
   if (sortMode === "color") {
-    // Sweeping panoramic column-major color field:
-    // Left -> Right follows continuous perceptual spectrum: Cobalt Blue -> Sky/Cyan -> Warm/Vermilion -> Neutral -> Night
-    // Inside each vertical column, brightest on top -> deepest on bottom!
+    // Panoramic 2-row horizontal color-spectrum table:
+    // Flowing organically left-to-right from Deep Cobalt Blue -> Sky/Teal -> Warm/Vermilion -> Neutral -> Night Neon
     const sorted = [...photos].sort((a, b) => computeSpectrumScore(a) - computeSpectrumScore(b));
-    const total = sorted.length;
-    const cols = Math.max(4, Math.min(18, Math.ceil(total / 8)));
-    const perCol = Math.ceil(total / cols);
+    const packed = packOrganicHorizontalRibbon(sorted, 0, 2);
 
-    const cards: CanvasCardPlacement[] = [];
-    const labels: CanvasLabel[] = [];
-    const jumpTargets: JumpTarget[] = [];
-
-    const bandWidth = COL_W + 24;
-    const colMeta: { startX: number; maxY: number; avgScore: number }[] = [];
-
-    for (let c = 0; c < cols; c++) {
-      const slice = sorted.slice(c * perCol, (c + 1) * perCol);
-      if (slice.length === 0) continue;
-      // Brightest -> darkest vertically within each color band
-      slice.sort((a, b) => b.color.luminance - a.color.luminance);
-
-      const x = c * bandWidth;
-      let y = 0;
-      for (const photo of slice) {
-        const aspect = Math.max(0.62, Math.min(1.5, photo.aspect || 0.75));
-        const imgW = COL_W - 14;
-        const imgH = Math.round(imgW / aspect);
-        const cardH = imgH + 34;
-
-        cards.push({
-          photo,
-          x,
-          y,
-          w: COL_W,
-          h: cardH,
-          rotate: 0,
-        });
-        y += cardH + 24;
-      }
-
-      const avgScore = slice.reduce((acc, p) => acc + computeSpectrumScore(p), 0) / slice.length;
-      colMeta.push({ startX: x, maxY: y, avgScore });
-    }
-
-    const maxH = Math.max(800, ...colMeta.map((m) => m.maxY));
-    const totalW = colMeta.length * bandWidth;
-
-    const findColX = (minScore: number, fallbackRatio: number) => {
-      const found = colMeta.find((m) => m.avgScore >= minScore);
-      return found ? found.startX : Math.round(totalW * fallbackRatio);
+    const findXForScore = (minScore: number, fallbackRatio: number) => {
+      const hit = packed.cards.find((c) => computeSpectrumScore(c.photo) >= minScore);
+      return hit ? hit.x : Math.round(packed.width * fallbackRatio);
     };
 
     const zones = [
       { id: "blue", title: "BLUE · SKY", sub: "Cobalt & Winter Daylight", x: 0 },
-      { id: "warm", title: "WARM · VERMILION", sub: "Wood, Shrine & Street", x: findColX(175, 0.4) },
-      { id: "neutral", title: "TONE · STONE", sub: "Muted & Architectural", x: findColX(350, 0.7) },
-      { id: "night", title: "NIGHT · NEON", sub: "After Dusk & Alleys", x: findColX(470, 0.84) },
+      { id: "warm", title: "WARM · VERMILION", sub: "Wood, Shrine & Street", x: findXForScore(175, 0.36) },
+      { id: "neutral", title: "TONE · STONE", sub: "Muted & Architectural", x: findXForScore(350, 0.72) },
+      { id: "night", title: "NIGHT · NEON", sub: "After Dusk & Alleys", x: findXForScore(470, 0.85) },
     ];
-    for (const z of zones) {
-      labels.push({
-        id: `color-${z.id}`,
-        title: z.title,
-        subtitle: z.sub,
-        x: z.x,
-        y: -58,
-      });
-      jumpTargets.push({
-        id: z.id,
-        label: z.title.split(" · ")[0][0] + z.title.split(" · ")[0].slice(1).toLowerCase(),
-        x: z.x,
-        y: -70,
-        w: Math.max(700, Math.round(totalW * 0.28)),
-        h: maxH,
-      });
-    }
 
-    return finalizeBounds(cards, labels, jumpTargets);
+    const labels: CanvasLabel[] = zones.map((z) => ({
+      id: `color-${z.id}`,
+      title: z.title,
+      subtitle: z.sub,
+      x: z.x,
+      y: -62,
+    }));
+
+    const jumpTargets: JumpTarget[] = zones.map((z) => ({
+      id: z.id,
+      label: z.title.split(" · ")[0][0] + z.title.split(" · ")[0].slice(1).toLowerCase(),
+      x: z.x,
+      y: -76,
+      w: Math.max(1200, Math.round(packed.width * 0.16)),
+      h: packed.maxY - packed.minY + 120,
+    }));
+
+    return finalizeBounds(packed.cards, labels, jumpTargets);
   }
 
-  // sortMode === "time": chronological bands grouped by yearMonth
+  // sortMode === "time": 2-row horizontal chronological gallery table grouped by year-month
   const sorted = sortPhotos(photos, "time", timeDir);
   const byMonth = new Map<string, PhotoItem[]>();
   for (const p of sorted) {
@@ -362,30 +346,28 @@ export function computeCanvasLayout(
   const jumpTargets: JumpTarget[] = [];
 
   let cursorX = 0;
-  const bandGap = 180;
+  const bandGap = 210;
 
   for (const [ym, items] of byMonth.entries()) {
-    const cols = items.length >= 60 ? 8 : items.length >= 20 ? 5 : Math.min(2, items.length);
     const regions = Array.from(new Set(items.map((i) => i.regionLabel))).join(" · ");
-
     labels.push({
       id: `ym-${ym}`,
       title: `${ym}  ·  ${items.length}`,
       subtitle: regions,
       x: cursorX,
-      y: -58,
+      y: -62,
     });
 
-    const packed = packMasonryCluster(items, cursorX, 0, cols, COL_W, GAP_X, GAP_Y, false);
+    const packed = packOrganicHorizontalRibbon(items, cursorX, 2);
     cards.push(...packed.cards);
 
     jumpTargets.push({
       id: ym,
       label: ym,
       x: cursorX,
-      y: -70,
+      y: -76,
       w: packed.width,
-      h: packed.height + 90,
+      h: packed.maxY - packed.minY + 120,
     });
 
     cursorX += packed.width + bandGap;
@@ -393,6 +375,3 @@ export function computeCanvasLayout(
 
   return finalizeBounds(cards, labels, jumpTargets);
 }
-
-// Keep unused helper reference clean if needed for future grid sizing
-export { cardSizeForPhoto };
