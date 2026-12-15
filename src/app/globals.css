@@ -1,0 +1,110 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="light"] {
+  --canvas-bg: #eae9e4;
+  --canvas-dot: #c9c7bf;
+  --grid-bg: #ffffff;
+  --surface: rgba(252, 251, 248, 0.88);
+  --surface-solid: #ffffff;
+  --surface-hover: #f3f2ed;
+  --dock-bg: rgba(20, 20, 18, 0.92);
+  --dock-ink: #f5f4f0;
+  --dock-muted: #a8a69e;
+  --ink: #141413;
+  --ink-muted: #6e6d66;
+  --ink-subtle: #96948c;
+  --border: rgba(20, 20, 19, 0.1);
+  --border-strong: rgba(20, 20, 19, 0.2);
+  --card-bg: #ffffff;
+  --card-shadow: 0 12px 32px rgba(20, 20, 18, 0.11), 0 2px 6px rgba(20, 20, 18, 0.05);
+  --card-shadow-hover: 0 24px 54px rgba(20, 20, 18, 0.2), 0 4px 12px rgba(20, 20, 18, 0.08);
+  --accent-live: #e5a93c;
+}
+
+[data-theme="dark"] {
+  --canvas-bg: #0b0b0d;
+  --canvas-dot: #24242a;
+  --grid-bg: #0e0e10;
+  --surface: rgba(20, 20, 24, 0.86);
+  --surface-solid: #161619;
+  --surface-hover: #222227;
+  --dock-bg: rgba(242, 241, 237, 0.94);
+  --dock-ink: #111113;
+  --dock-muted: #5e5d58;
+  --ink: #f2f1ed;
+  --ink-muted: #92918a;
+  --ink-subtle: #66655f;
+  --border: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.22);
+  --card-bg: #17171b;
+  --card-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.35);
+  --card-shadow-hover: 0 26px 60px rgba(0, 0, 0, 0.78), 0 4px 14px rgba(0, 0, 0, 0.45);
+  --accent-live: #f0b94a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--grid-bg);
+  color: var(--ink);
+  font-family: var(--font-inter), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-mono-meta {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.canvas-dots {
+  background-color: var(--canvas-bg);
+  background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.canvas-card {
+  background-color: var(--card-bg);
+  box-shadow: var(--card-shadow);
+  border: 1px solid var(--border);
+  transition:
+    transform 620ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms ease,
+    border-color 220ms ease;
+  will-change: transform;
+}
+
+.canvas-card:hover {
+  box-shadow: var(--card-shadow-hover);
+  border-color: var(--border-strong);
+}
+
+.no-layout-transition .canvas-card {
+  transition:
+    box-shadow 220ms ease,
+    border-color 220ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-card {
+    transition: none !important;
+  }
+}
+
+/* Custom subtle scrollbars for Grid view */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
