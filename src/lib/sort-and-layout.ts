@@ -332,13 +332,20 @@ export function computeCanvasLayout(
     return finalizeBounds(packed.cards, labels, jumpTargets);
   }
 
-  // sortMode === "time": 2-row horizontal chronological gallery table grouped by year-month
+  // sortMode === "time": 2-row horizontal chronological gallery table
+  // Major trips (>= 5 photos) stay YYYY.MM; tiny 1-4 photo months merge cleanly under YYYY
   const sorted = sortPhotos(photos, "time", timeDir);
-  const byMonth = new Map<string, PhotoItem[]>();
+  const monthCounts = new Map<string, number>();
   for (const p of sorted) {
-    const arr = byMonth.get(p.yearMonth) || [];
+    monthCounts.set(p.yearMonth, (monthCounts.get(p.yearMonth) || 0) + 1);
+  }
+
+  const byBucket = new Map<string, PhotoItem[]>();
+  for (const p of sorted) {
+    const key = (monthCounts.get(p.yearMonth) || 0) >= 5 ? p.yearMonth : p.yearMonth.slice(0, 4);
+    const arr = byBucket.get(key) || [];
     arr.push(p);
-    byMonth.set(p.yearMonth, arr);
+    byBucket.set(key, arr);
   }
 
   const cards: CanvasCardPlacement[] = [];
@@ -348,11 +355,11 @@ export function computeCanvasLayout(
   let cursorX = 0;
   const bandGap = 210;
 
-  for (const [ym, items] of byMonth.entries()) {
+  for (const [bucket, items] of byBucket.entries()) {
     const regions = Array.from(new Set(items.map((i) => i.regionLabel))).join(" · ");
     labels.push({
-      id: `ym-${ym}`,
-      title: `${ym}  ·  ${items.length}`,
+      id: `ym-${bucket}`,
+      title: `${bucket}  ·  ${items.length}`,
       subtitle: regions,
       x: cursorX,
       y: -62,
@@ -362,8 +369,8 @@ export function computeCanvasLayout(
     cards.push(...packed.cards);
 
     jumpTargets.push({
-      id: ym,
-      label: ym,
+      id: bucket,
+      label: bucket,
       x: cursorX,
       y: -76,
       w: packed.width,

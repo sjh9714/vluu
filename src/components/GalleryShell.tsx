@@ -27,6 +27,7 @@ export function GalleryShell({ photos }: GalleryShellProps) {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [activePhotoId, setActivePhotoId] = useState<string | null>(null);
   const [originRect, setOriginRect] = useState<DOMRect | null>(null);
+  const [resetSignal, setResetSignal] = useState(0);
   const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
@@ -108,6 +109,15 @@ export function GalleryShell({ photos }: GalleryShellProps) {
     return sortPhotos(base, sortMode, timeDir);
   }, [photos, viewMode, regionFilter, sortMode, timeDir]);
 
+  const handleResetHome = useCallback(() => {
+    setRegionFilter("all");
+    if (viewMode === "canvas") {
+      setResetSignal((n) => n + 1);
+    } else {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }, [viewMode]);
+
   return (
     <div className="min-h-screen w-full">
       <TopBar
@@ -116,6 +126,7 @@ export function GalleryShell({ photos }: GalleryShellProps) {
         sortMode={sortMode}
         timeDir={timeDir}
         theme={theme}
+        onResetHome={handleResetHome}
         onViewChange={setViewMode}
         onSortChange={setSortMode}
         onToggleTimeDir={() => setTimeDir((d) => (d === "desc" ? "asc" : "desc"))}
@@ -128,6 +139,7 @@ export function GalleryShell({ photos }: GalleryShellProps) {
             photos={photos}
             sortMode={sortMode}
             timeDir={timeDir}
+            resetSignal={resetSignal}
             onSelectPhoto={openPhoto}
           />
         ) : (

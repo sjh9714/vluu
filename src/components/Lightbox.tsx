@@ -258,13 +258,13 @@ export function Lightbox({
         else if (dx < -52) goNext();
       }}
     >
-      {/* Pure GPU Opacity Scrim (no costly backdrop-blur over 139 cards) */}
+      {/* Pure Opaque Darkroom Scrim (zero bleed-through from background UI) */}
       <div
         aria-hidden="true"
         onClick={requestClose}
-        className="fixed inset-0 bg-[#09090B]/94 pointer-events-auto"
+        className="fixed inset-0 bg-[#09090B] pointer-events-auto"
         style={{
-          opacity: isVisible ? 1 : 0,
+          opacity: isVisible ? 0.99 : 0,
           transition:
             phase === "closing"
               ? "opacity 240ms cubic-bezier(0.32, 0.72, 0, 1)"
@@ -370,26 +370,55 @@ export function Lightbox({
         )}
       </div>
 
-      {/* Single Whisper-Quiet Bottom EXIF Strip */}
+      {/* Single Whisper-Quiet Bottom EXIF Strip (mobile shows compact second line for camera optics) */}
       <footer
-        className="relative z-10 px-4 sm:px-8 pb-5 pt-2 flex items-center justify-between gap-4 flex-wrap text-[12px] text-[#B8B6AE]"
+        className="relative z-10 px-4 sm:px-8 pb-5 pt-2 flex flex-col md:flex-row md:items-center md:justify-between gap-1.5 md:gap-4 text-[12px] text-[#B8B6AE]"
         style={{
           opacity: isVisible ? 1 : 0,
           transform: isVisible ? "translate3d(0,0,0)" : "translate3d(0,8px,0)",
           transition: "opacity 260ms ease 60ms, transform 300ms cubic-bezier(0.22,1,0.36,1) 60ms",
         }}
       >
-        <div className="flex items-center gap-2.5">
-          <span className="text-[#F2F1ED] font-medium">{photo.place}</span>
-          <span className="opacity-35">·</span>
-          <span className="font-mono-meta text-[11px]">{photo.dateLabel}</span>
+        <div className="flex items-center justify-between md:justify-start gap-2.5">
+          <div className="flex items-center gap-2">
+            <span className="text-[#F2F1ED] font-medium">{photo.place}</span>
+            <span className="opacity-35">·</span>
+            <span className="font-mono-meta text-[11px]">{photo.dateLabel}</span>
+          </div>
+
+          <div className="flex md:hidden items-center gap-2.5">
+            {photo.live && (
+              <button
+                type="button"
+                onClick={() => setPlayingLive((v) => !v)}
+                aria-pressed={playingLive}
+                className={`flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono-meta text-[10px] tracking-[0.08em] border transition-colors cursor-pointer ${
+                  playingLive
+                    ? "bg-[#E5A93C] text-[#09090B] border-[#E5A93C] font-medium"
+                    : "bg-white/8 text-[#F2F1ED] border-white/15"
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    playingLive ? "bg-[#09090B] animate-pulse" : "bg-[#E5A93C]"
+                  }`}
+                />
+                <span>{playingLive ? "PLAYING" : "LIVE"}</span>
+              </button>
+            )}
+            <span className="font-mono-meta text-[10.5px] text-[#7D7B74]">
+              {String(index + 1).padStart(3, "0")} / {String(photos.length).padStart(3, "0")}
+            </span>
+          </div>
         </div>
 
-        <div className="hidden md:flex items-center gap-2 font-mono-meta text-[11px] text-[#9A9890]">
-          {exifParts.join("  ·  ")}
-        </div>
+        {exifParts.length > 0 && (
+          <div className="flex items-center gap-2 font-mono-meta text-[10.5px] md:text-[11px] text-[#8E8C84] md:text-[#9A9890]">
+            {exifParts.join("  ·  ")}
+          </div>
+        )}
 
-        <div className="flex items-center gap-3 ml-auto md:ml-0">
+        <div className="hidden md:flex items-center gap-3">
           {photo.live && (
             <button
               type="button"
